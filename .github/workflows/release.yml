@@ -1,8 +1,7 @@
 name: Release
 on:
   push:
-    tags:
-      - "v*"
+    branches: [ "rebase" ]
   workflow_dispatch:
 
 jobs:
@@ -10,6 +9,8 @@ jobs:
     uses: ./.github/workflows/build-manager.yml
     secrets: inherit
   release:
+    permissions:
+      contents: write
     needs:
       - build-manager
     runs-on: ubuntu-latest
@@ -61,9 +62,22 @@ jobs:
       - name: Display structure of downloaded files
         run: ls -R
 
+      - name: Version name
+        id: version
+        run: |
+          apk=$(ls manager/*.apk | head -n 1)
+          name=$(basename "$apk"); name=${name#*_}; name=${name%_*}
+          case "$name" in v*-g*) ;; *) echo "::error::no version name in $apk"; exit 1 ;; esac
+          echo "name=$name" >> "$GITHUB_OUTPUT"
+
       - name: release
         uses: softprops/action-gh-release@v3
         with:
+          tag_name: ${{ steps.version.outputs.name }}
+          name: ${{ steps.version.outputs.name }}
+          target_commitish: ${{ github.sha }}
+          make_latest: true
+          body: "Rebased on [tiann/KernelSU@0225fe2](https://github.com/tiann/KernelSU/commit/0225fe2780312e9a8187eb289356c78da5551d86)"
           files: |
             manager/*.apk
             lkm/lkm-*_kernelsu.ko
