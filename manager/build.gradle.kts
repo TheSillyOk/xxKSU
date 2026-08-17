@@ -27,9 +27,9 @@ fun getGitDescribe(): String {
 
 fun getVersionCode(): Int {
     val commitCount = getGitCommitCount()
-    return 30000 + commitCount
+    return 30000 + commitCount - 96
 }
 
 fun getVersionName(): String {
-    return getGitDescribe()
+    return "v3.3.2-22-g" + Runtime.getRuntime().exec(arrayOf("git", "rev-parse", "--short=8", "HEAD")).inputStream.bufferedReader().use { it.readText().trim() }
 }
