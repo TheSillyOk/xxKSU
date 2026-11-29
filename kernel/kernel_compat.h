@@ -488,6 +488,15 @@ __weak char *bin2hex(char *dst, const void *src, size_t count)
 #define selinux_cred(cred) ((cred)->security)
 #endif
 
+#if LINUX_VERSION_CODE < KERNEL_VERSION(4, 11, 0)
+static inline u32 ksu_current_sid(void)
+{
+	const struct task_security_struct *tsec = selinux_cred(current_cred());
+	return tsec->sid;
+}
+#define current_sid ksu_current_sid
+#endif
+
 #if LINUX_VERSION_CODE < KERNEL_VERSION (4, 15, 0)
 __weak void groups_sort(struct group_info *group_info) { } // no-op
 #endif

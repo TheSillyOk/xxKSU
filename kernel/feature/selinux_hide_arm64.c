@@ -99,23 +99,12 @@ static char *sh_simple_transaction_get(struct file *file, const char __user *buf
 	if (ino == SEL_CONTEXT && ksu_should_destroy_context(data, size, true)) {
 		pr_info_ratelimited("selinux_hide: simple_transaction_get: context: destroy: %s \n", data);
 		do_useless_alloc(size);
-		do_useless_alloc(size);
-		do_useless_alloc(size);
 		return ERR_PTR(-EINVAL);
-
-//		replace_after_second_colon(data, size);
-//		do_useless_alloc(size);
 	}
 
 	if (ino == SEL_ACCESS && ksu_should_destroy_context(data, size, false)) {
 		pr_info("selinux_hide: simple_transaction_get: access: destroy: %s \n", data);
-		do_useless_alloc(size);
-		do_useless_alloc(size);
-		do_useless_alloc(size);
-		return ERR_PTR(-EINVAL);
-
-//		replace_after_second_colon(data, size);
-//		do_useless_alloc(size);
+		replace_after_second_colon(data, size);
 	}
 	return data;
 
@@ -276,8 +265,6 @@ static __always_inline int should_ret_einval(const char *scontext, u32 scontext_
 
 	pr_info_ratelimited("selinux_hide: security_context_to_sid: destroy: %.*s\n", scontext_len, scontext);
 //	replace_after_second_colon(data, size);
-	do_useless_alloc(scontext_len);
-	do_useless_alloc(scontext_len);
 	do_useless_alloc(scontext_len);
 	return -EINVAL;
 }
