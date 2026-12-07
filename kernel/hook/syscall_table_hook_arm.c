@@ -167,8 +167,8 @@ asm(
 "	add r3, sp, #" S_OFF "	\n"
 "	b   hook_sys_execve	\n"
 );
-extern void hook_armeabi_execve(void);
 #undef S_OFF
+extern void hook_armeabi_execve(void);
 
 #endif /* sys_execve_oabi */
 

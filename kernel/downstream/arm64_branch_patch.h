@@ -23,21 +23,109 @@
 #include <asm/patching.h>
 #endif
 
-#if LINUX_VERSION_CODE < KERNEL_VERSION(4, 2, 0)
-__weak s32 aarch64_get_branch_offset(u32 insn)
+/**
+ *  arm64_branch_patch - redirect control flow and shit
+ *
+ *  Fuck notes. I forgot to create 'em.
+ *  
+ *  tested to work on:
+ *	- 3.10 ~ mainline (as of 7.4~)
+ *
+ *  Changelog:
+ *	- Fuck Changelogs. I forgot to create 'em. (2605XX)
+ *	- wire up our own b/bl encoder/decoder, might as well use bitfields (261206)
+ *
+ */
+
+// https://support.arm.com/documentation/ddi0602/2022-12/Base-Instructions/B--Branch-
+// https://support.arm.com/documentation/ddi0602/2022-12/Base-Instructions/BL--Branch-with-Link-
+/**
+ * B/BL encoding (uint32_t):
+ *   31 | 30 29 28 27 26 | 25 ........... 0
+ *    x |  0  0  1  0  1 |	imm26
+ *
+ * - 31, 1 for bl, 0 for b
+ * - so max distance is 2^25 * 4, signed 26bits imm per insn size, then trim last insn
+ */
+#define arm64_insn_sz	4
+#define arm64_branch_max_delta ((1LL << 25) * 4 - 4)
+
+union arm64_branch {
+	uint32_t raw;
+	struct {
+		uint32_t imm	:26;	// imm26		[25:0]
+		uint32_t op2	: 5;	// xxxxx		[30:26], 00101
+		uint32_t op1	: 1;	// x			[31], 1 = bl, 0 = b
+	};
+};
+
+/**
+ * these work 1:1 to kernel's API
+ * arm64_insn_is_b		aarch64_insn_is_b 
+ * arm64_insn_is_bl		aarch64_insn_is_bl 
+ * arm64_get_branch_offset	aarch64_get_branch_offset 
+ * arm64_insn_gen_branch_imm	aarch64_insn_gen_branch_imm
+ */
+static bool arm64_insn_is_b(uint32_t insn)
 {
-	// 26-bit signed relative jump offset
-	// FC, D, E, F, so 3
-	s32 imm26 = insn & 0x03FFFFFF;
-
-	// in case of backward jumps
-	if (imm26 & 0x02000000)
-		imm26 |= 0xFC000000;
-
-	// 4-byte word count to byte delta
-	return imm26 * 4;
+	union arm64_branch branch = { .raw = insn };
+	if (branch.op1 != 0b0) return false;
+	if (branch.op2 != 0b00101) return false;
+	return true;
 }
-#endif
+
+static bool arm64_insn_is_bl(uint32_t insn)
+{
+	union arm64_branch branch = { .raw = insn };
+	if (branch.op1 != 0b1) return false;
+	if (branch.op2 != 0b00101) return false;
+	return true;
+}
+
+static int32_t arm64_get_branch_offset(uint32_t insn)
+{
+	union arm64_branch branch = { .raw = insn };
+	int32_t imm26 = branch.imm;
+
+	if (imm26 & (1U << 25))
+		imm26 = imm26 - (1 << 26);
+
+	return imm26 * arm64_insn_sz;
+}
+
+#define	AARCH64_INSN_BRANCH_NOLINK	0
+#define	AARCH64_INSN_BRANCH_LINK	1
+static uint32_t	arm64_insn_gen_branch_imm(uintptr_t pc, uintptr_t target, int type)
+{
+	union arm64_branch new_insn = { .op2 = 0b00101 };
+	switch (type) {
+	case AARCH64_INSN_BRANCH_LINK:
+		new_insn.op1 = 0b1;
+		break;
+	case AARCH64_INSN_BRANCH_NOLINK:
+		new_insn.op1 = 0b0;
+		break;
+	default: // trap
+		return 0xD4200000;
+	}
+
+	// now create the imm26, target - pc
+	int64_t offset = (int64_t)target - (int64_t)pc;
+	if (offset & 0x3)
+		return 0xD4200000;
+
+	// this is prechecked by caller, we keep it for future use
+	if (offset < -arm64_branch_max_delta || offset >= arm64_branch_max_delta)
+		return 0xD4200000;
+
+	union arm64_branch mask = { .raw = ~0U };
+
+	uint32_t imm26 = (uint32_t)(offset / arm64_insn_sz);
+	imm26 = imm26 & mask.imm;
+
+	new_insn.imm = imm26;
+	return new_insn.raw;
+}
 
 /**
  * arm64_branch_patch(): hunt and patch all b or bl insn found within target
@@ -71,13 +159,12 @@ nodiscard static noinline int arm64_branch_patch(uintptr_t target_callsite, ptrd
 
 	might_sleep();
 
-	constexpr ptrdiff_t bl_max_delta = (1L << 25) * sizeof(uint32_t); // 26 bits signed * insn size
 	uintptr_t start_addr = (uintptr_t)target_callsite;
 	uintptr_t end_addr = start_addr + target_width;
 
 	ptrdiff_t hook_to_start = (ptrdiff_t)hook_addr - (ptrdiff_t)start_addr;
 	ptrdiff_t hook_to_end = (ptrdiff_t)hook_addr - (ptrdiff_t)end_addr;
-	if (__builtin_labs(hook_to_start) >= bl_max_delta || __builtin_labs(hook_to_end) >= bl_max_delta) {
+	if (__builtin_labs(hook_to_start) >= arm64_branch_max_delta || __builtin_labs(hook_to_end) >= arm64_branch_max_delta) {
 		pr_info("%s: callsite: 0x%lx ~ 0x%lx hook: 0x%lx out of range!\n", __func__, start_addr, end_addr, hook_addr);
 		return -ERANGE;
 	}
@@ -97,15 +184,15 @@ start_scan:
 	// aarch64_insn_is_##abbr, arch/arm64/include/asm/insn.h
 	switch (type) {
 	case BRANCH_TYPE_BL:
-		if (!aarch64_insn_is_bl(raw_instruction))
+		if (!arm64_insn_is_bl(raw_instruction))
 			goto step_up;
 		break;
 	case BRANCH_TYPE_B:
-		if (!aarch64_insn_is_b(raw_instruction))
+		if (!arm64_insn_is_b(raw_instruction))
 			goto step_up;
 		break;
 	case BRANCH_TYPE_B_OR_BL:
-		if (!aarch64_insn_is_bl(raw_instruction) && !aarch64_insn_is_b(raw_instruction))
+		if (!arm64_insn_is_bl(raw_instruction) && !arm64_insn_is_b(raw_instruction))
 			goto step_up;
 		break;
 	default:
@@ -113,7 +200,7 @@ start_scan:
 	}
 
 	// signed
-	long offset = aarch64_get_branch_offset(raw_instruction);
+	long offset = arm64_get_branch_offset(raw_instruction);
 	uintptr_t calculated_destination = curr_addr + offset;
 
 	if (calculated_destination != symbol_addr)
@@ -121,8 +208,8 @@ start_scan:
 
 	pr_info("%s: found call site at 0x%lx w/ .inst 0x%x \n", __func__, curr_addr, raw_instruction);
 
-	ptrdiff_t delta = hook_addr - curr_addr;
-	if (__builtin_labs(delta) >= bl_max_delta) {
+	ptrdiff_t delta = (ptrdiff_t)hook_addr - (ptrdiff_t)curr_addr;
+	if (__builtin_labs(delta) >= arm64_branch_max_delta) {
 		__builtin_unreachable(); // see range check above
 		pr_info("%s: callsite 0x%lx to hook 0x%lx out of range! (delta: %ld bytes)\n",  __func__, curr_addr, hook_addr, delta);
 		return -ERANGE;
@@ -131,10 +218,10 @@ start_scan:
 	pr_info("%s: callsite: 0x%lx hook: 0x%lx (delta: %ld bytes)\n",  __func__, curr_addr, hook_addr, delta);
 
 	uint32_t insn;
-	if (aarch64_insn_is_bl(raw_instruction))
-		insn = aarch64_insn_gen_branch_imm(curr_addr, hook_addr, AARCH64_INSN_BRANCH_LINK);
+	if (arm64_insn_is_bl(raw_instruction))
+		insn = arm64_insn_gen_branch_imm(curr_addr, hook_addr, AARCH64_INSN_BRANCH_LINK);
 	else
-		insn = aarch64_insn_gen_branch_imm(curr_addr, hook_addr, AARCH64_INSN_BRANCH_NOLINK);
+		insn = arm64_insn_gen_branch_imm(curr_addr, hook_addr, AARCH64_INSN_BRANCH_NOLINK);
 
 	void *arr_addr[] = { (void*)curr_addr };
 	uint32_t arr_insn[] = { insn };

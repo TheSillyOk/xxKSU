@@ -415,9 +415,8 @@ void track_throne(bool prune_only)
 	goto *label;
 
 first_run:
-	mutex_lock(&throne_tracker_mutex);
-	throne_tracker_fn(prune_only);
-	mutex_unlock(&throne_tracker_mutex);
+	scoped_mutex_lock(&throne_tracker_mutex)
+		throne_tracker_fn(prune_only);
 
 	label = &&threaded;
 	return;

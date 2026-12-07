@@ -496,8 +496,14 @@ void ksu_handle_fstat64_ret(unsigned long *fd, struct stat64 __user **statbuf_pt
 #endif
 
 static bool safe_mode_flag = false;
+static bool fastbootd_req_flag = false;
 #define VOLUME_PRESS_THRESHOLD_COUNT 3
-bool ksu_is_safe_mode()
+bool ksu_is_fastbootd_requested(void)
+{
+	return !ksu_boot_completed && fastbootd_req_flag;
+}
+
+bool ksu_is_safe_mode(void)
 {
 	// don't need to check again, userspace may call multiple times
 	static bool already_checked = false;
@@ -543,11 +549,15 @@ static void vol_detector_event(struct input_handle *handle, unsigned int type, u
 	 * #1. unregistering an input handler inside the input handler is a bad meme
 	 * #2. when I tried to defer unreg to a kthread, it also causes issues on some users? nfi.
 	 * since unregging is done anyway on ksu_is_safe_mode() or on_post_fs_data() we just dont bother.
-	 *
 	 */
-	if (vol_up_cnt >= VOLUME_PRESS_THRESHOLD_COUNT || vol_down_cnt >= VOLUME_PRESS_THRESHOLD_COUNT) {
-		pr_info("volume keys pressed max times, safe mode detected!\n");
+	if (vol_down_cnt >= VOLUME_PRESS_THRESHOLD_COUNT) {
+		pr_info("vol- key pressed max times, safe mode detected!\n");
 		safe_mode_flag = true;
+	}
+
+	if (vol_up_cnt >= VOLUME_PRESS_THRESHOLD_COUNT) {
+		pr_info("vol+ key pressed max times, fastbootd requested!\n");
+		fastbootd_req_flag = true;
 	}
 }
 
@@ -673,7 +683,7 @@ static void stop_init_rc_hook()
 	ksu_disable_vfs_read_branch();
 	ksu_disable_preinit_branch(nullptr);
 
-	kthread_run(ksu_hook_watchdog, NULL, "watchdog");
+	kthread_run(ksu_hook_watchdog, nullptr, "kthread");
 }
 
 static void ksu_stop_input_hook_runtime()

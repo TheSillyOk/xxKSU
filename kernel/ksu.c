@@ -189,38 +189,28 @@
 #else
 	#define FEAT_1 ""
 #endif
-#if defined(CONFIG_KSU_EXTRAS)
-	#define FEAT_2 " +extras"
+#if defined(CONFIG_KSU_TAMPER_SYSCALL_TABLE)
+	#define FEAT_2 " +syscall_table_hook"
 #else
 	#define FEAT_2 ""
 #endif
-#if defined(CONFIG_KSU_TAMPER_SYSCALL_TABLE)
-	#define FEAT_3 " +syscall_table_hook"
+#if !defined(CONFIG_KSU_LSM_SECURITY_HOOKS)
+	#define FEAT_3 " -lsm_hooks"
 #else
 	#define FEAT_3 ""
 #endif
-#if !defined(CONFIG_KSU_LSM_SECURITY_HOOKS)
-	#define FEAT_4 " -lsm_hooks"
+#if defined(CONFIG_KSU_HACK_ARM64_BRANCH_LINK)
+	#define FEAT_4 " +arm64_branch_link"
 #else
 	#define FEAT_4 ""
 #endif
-#if defined(CONFIG_KSU_HACK_ARM64_BRANCH_LINK)
-	#define FEAT_5 " +arm64_branch_link"
+#if defined(MODULE)
+	#define FEAT_5 " +lkm"
 #else
 	#define FEAT_5 ""
 #endif
-#if defined(KSU_COMPAT_HAS_EXPORTED_POLICY_RWLOCK)
-	#define FEAT_6 " +policy_rwlock"
-#else
-	#define FEAT_6 ""
-#endif
-#if defined(MODULE)
-	#define FEAT_7 " +lkm"
-#else
-	#define FEAT_7 ""
-#endif
 
-#define EXTRA_FEATURES FEAT_1 FEAT_2 FEAT_3 FEAT_4 FEAT_5 FEAT_6 FEAT_7
+#define EXTRA_FEATURES FEAT_1 FEAT_2 FEAT_3 FEAT_4 FEAT_5
 
 static inline void ksu_print_build_info(void)
 {

@@ -231,7 +231,7 @@ out_unlock:
 
 do_stop_machine:
 	pr_info("%s: type: stop_machine()\n", __func__);
-	stop_machine(apply_kernelsu_rules_fn, (void *)db, NULL);
+	stop_machine(apply_kernelsu_rules_fn, (void *)db, nullptr);
 
 out_flush:
 	smp_mb();
@@ -723,7 +723,7 @@ int handle_sepolicy(void __user *user_data, u64 data_len)
 	goto out_done;
 
 do_stop_machine:
-	ret = stop_machine(handle_sepolicy_fn, (void *)&ctx, NULL);
+	ret = stop_machine(handle_sepolicy_fn, (void *)&ctx, nullptr);
 
 out_done:
 	if (ret)

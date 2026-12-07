@@ -1,7 +1,7 @@
 #if defined(CONFIG_KSU_TAMPER_SYSCALL_TABLE) || defined(CONFIG_KSU_HACK_ARM64_BRANCH_LINK)
-#define SUCOMPAT_HOOK_TYPE static __always_inline int
+#define __sucompat_handler static __always_inline
 #else
-#define SUCOMPAT_HOOK_TYPE int
+#define __sucompat_handler
 #endif
 
 #define SU_PATH "/system/bin/su"
@@ -268,7 +268,7 @@ ksyscall_exec:;
 		pr_info("ksyscall failed! ret: %d \n", ret);
 		ksyscall(munmap, mmap_page, PAGE_SIZE);
 		ksu_close_fd(fd);
-		return ret;
+		return INT_MAX;
 	}
 
 	ksu_install_su_fd(); // ksu#3679
@@ -321,10 +321,18 @@ static __always_inline void ksu_sucompat_user_execve(const char __user **filenam
 
 	write_sulog('x');
 	ksu_sulog_emit_sucompat_post(nullptr, *filename_user, argv);
-	if (!ksyscall_execve_ksud(syscall_name, argv, envp))
+	int ret = ksyscall_execve_ksud(syscall_name, argv, envp);
+	if (!ret)
 		return;
 
-	// failure path
+	if (ret == INT_MAX) {
+		pr_info("su_compat: %s su->/data/adb/ksud!%s\n", syscall_name, (is_compat_task()) ? " [compat]" : "" );
+		*filename_user = ksud_user_path();
+		ksu_install_su_fd(); // ksu#3679
+		return;		
+	}
+
+	// absolute failure path
 	pr_info("su_compat: %s su->sh!%s\n", syscall_name, (is_compat_task()) ? " [compat]" : "" );
 	*filename_user = sh_user_path();
 	return;
@@ -349,28 +357,28 @@ static __always_inline void ksu_sucompat_user_common(const char __user **filenam
 }
 
 // sys_faccessat
-SUCOMPAT_HOOK_TYPE ksu_handle_faccessat(int *dfd, const char __user **filename_user, int *mode, int *flags)
+__sucompat_handler int ksu_handle_faccessat(int *dfd, const char __user **filename_user, int *mode, int *flags)
 {
 	ksu_sucompat_user_common(filename_user, "sys_faccessat");
 	return 0;
 }
 
 // sys_newfstatat, sys_fstat64
-SUCOMPAT_HOOK_TYPE ksu_handle_stat(int *dfd, const char __user **filename_user, int *flags)
+__sucompat_handler int ksu_handle_stat(int *dfd, const char __user **filename_user, int *flags)
 {
 	ksu_sucompat_user_common(filename_user, "sys_newfstatat");
 	return 0;
 }
 
 // sys_execve, compat_sys_execve
-SUCOMPAT_HOOK_TYPE ksu_handle_sys_execve(const char __user **filename_user, void *argv, void *envp)
+__sucompat_handler int ksu_handle_sys_execve(const char __user **filename_user, void *argv, void *envp)
 {
 	ksu_sucompat_user_execve(filename_user, argv, envp, "sys_execve");
 	return 0;
 }
 
 // sys_execveat, compat_sys_execveat
-SUCOMPAT_HOOK_TYPE ksu_handle_sys_execveat(int *fd, const char __user **filename_user, void *argv, void *envp, int *flags)
+__sucompat_handler int ksu_handle_sys_execveat(int *fd, const char __user **filename_user, void *argv, void *envp, int *flags)
 {
 	ksu_sucompat_user_execve(filename_user, argv, envp, "sys_execveat");
 	return 0;
@@ -427,10 +435,19 @@ static __always_inline void ksu_sucompat_kernel_execve(int *restrict fd, void **
 
 	write_sulog('x');
 	ksu_sulog_emit_sucompat_post(*filename_ptr, nullptr, u_argv);
-	if (!ksyscall_execve_ksud(function_name, u_argv, u_envp))
+	int ret = ksyscall_execve_ksud(function_name, u_argv, u_envp);
+	if (!ret)
 		return;
 
-	// failure path
+	if (ret == INT_MAX) {
+		pr_info("su_compat: %s su->/data/adb/ksud!%s\n", function_name, (is_compat_task()) ? " [compat]" : "" );
+		constexpr char su[16] = KSUD_PATH;
+		memcpy_inline(*filename_ptr, su, sizeof(su));
+		ksu_install_su_fd(); // ksu#3679
+		return;		
+	}
+
+	// absolute failure path
 	pr_info("su_compat: %s su->sh!%s\n", function_name, (is_compat_task()) ? " [compat]" : "" );
 	constexpr char sh[16] = SH_PATH;
 	memcpy_inline(*filename_ptr, sh, sizeof(sh));
@@ -438,7 +455,7 @@ static __always_inline void ksu_sucompat_kernel_execve(int *restrict fd, void **
 }
 
 struct filename; // take note: struct filename *filename, for do_execveat_common / do_execve_common on >= 3.14
-SUCOMPAT_HOOK_TYPE ksu_handle_execveat(int *fd, struct filename **filename_ptr, void *argv, void *envp, int *flags)
+__sucompat_handler int ksu_handle_execveat(int *fd, struct filename **filename_ptr, void *argv, void *envp, int *flags)
 {
 	void *struct_filename = *(void **)filename_ptr;
 	if (IS_ERR(struct_filename)) // see getname_flags
@@ -455,7 +472,7 @@ SUCOMPAT_HOOK_TYPE ksu_handle_execveat(int *fd, struct filename **filename_ptr, 
 }
 
 // take note: char *filename, for do_execve_common on < 3.14
-SUCOMPAT_HOOK_TYPE ksu_legacy_execve_sucompat(const char **filename_ptr, void *argv, void *envp)
+__sucompat_handler int ksu_legacy_execve_sucompat(const char **filename_ptr, void *argv, void *envp)
 {
 	ksu_sucompat_kernel_execve((int *)AT_FDCWD, (void **)filename_ptr, argv, envp, nullptr, "do_execve_common");
 	return 0;

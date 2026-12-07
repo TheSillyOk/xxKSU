@@ -13,8 +13,9 @@
 #ifndef __H_ARM64_TINY_TRAMPOLINE
 #define __H_ARM64_TINY_TRAMPOLINE
 
-#include <linux/version.h>
+#include <linux/stop_machine.h>
 #include <linux/uaccess.h>
+#include <linux/version.h>
 #include <asm/insn.h>
 #if LINUX_VERSION_CODE >= KERNEL_VERSION(6, 13, 0)
 #include <asm/text-patching.h>
@@ -64,7 +65,7 @@ static inline void generate_trampoline(uint32_t buf[], uint64_t target)
 }
 
 // looks for code cave inside __entry_text_start[], __entry_text_end[];
-nodiscard static void *hunt_entry_text_code_cave(void)
+nodiscard static inline void *hunt_entry_text_code_cave(void)
 {
 #if LINUX_VERSION_CODE >= KERNEL_VERSION(4, 9, 0)
 	extern char __entry_text_start[], __entry_text_end[];
@@ -92,7 +93,6 @@ nodiscard static void *hunt_entry_text_code_cave(void)
 start_scan:
 	if (curr >= end)
 		goto bail;
-
 
 	if (!!copy_from_kernel_nofault(&raw_insn, (void *)curr, sizeof(uint32_t)))
 		goto reset_cnt;
@@ -124,26 +124,26 @@ bail:;
 	return nullptr;
 }
 
-static DEFINE_MUTEX(trampoline_routine_mutex);
-
-nodiscard static noinline uintptr_t create_landing_pad_kernel(uintptr_t target)
+// only call me inside stop_machine!
+static int create_landing_pad_kernel_core(void *input)
 {
-	if (!target)
-		return 0x0;
+	uintptr_t *target_p = input;
+	const uintptr_t target = *target_p;
 
-	guarded_mutex_lock(&trampoline_routine_mutex);
-	might_sleep();
+//	assert that we are inside stop_machine
+//	if (!irqs_disabled() || !(current->flags & PF_KTHREAD) || preemptible())
+//		return -EPERM;
 
 	uint32_t ibuf; // test that target is reachable
 	if (!!copy_from_kernel_nofault(&ibuf, (void *)target, sizeof(uint32_t))) {
 		pr_info("%s: target unreachable!\n", __func__);
-		return 0x0;
+		return -ENOENT;
 	}
 
 	void *cave_end = hunt_entry_text_code_cave();
 	if (!cave_end) {
 		pr_info("%s: no sizeable code cave found!\n", __func__);
-		return 0x0;
+		return -ENOSPC;
 	}
 
 	// we get the address of last nop
@@ -166,30 +166,58 @@ nodiscard static noinline uintptr_t create_landing_pad_kernel(uintptr_t target)
 	pr_info("%s: .inst 0x%08x to 0x%lx\n", __func__, arr_insn[2], (uintptr_t)arr_addr[2]);
 	pr_info("%s: .inst 0x%08x to 0x%lx\n", __func__, arr_insn[3], (uintptr_t)arr_addr[3]);
 #endif
-	int res = aarch64_insn_patch_text(arr_addr, arr_insn, 4);
+
+	int res = 0;
+	for (int i = 0; i < 4; i++) {
+		res = aarch64_insn_patch_text_nosync(arr_addr[i], arr_insn[i]);
+		if (res) break;
+	}
+
 	if (res) {
 		pr_info("%s: err: %d\n", __func__, res);
-		return 0x0;
+		return res;
 	}
 
 	ptrdiff_t delta = (ptrdiff_t)trampoline_start - (ptrdiff_t)target;
 	pr_info("%s: trampoline: 0x%lx target: 0x%lx delta: %ld bytes\n", __func__, trampoline_start, target, __builtin_labs(delta));
 	pr_info("%s: trampoline written to: 0x%lx ret: %d\n", __func__, trampoline_start, res);
-	return trampoline_start;
+	*target_p = trampoline_start;
+	return 0;
+}
+
+static DEFINE_MUTEX(trampoline_routine_mutex);
+
+nodiscard static noinline uintptr_t create_landing_pad_kernel(uintptr_t target)
+{
+	if (!target)
+		return 0x0;
+
+	guarded_mutex_lock(&trampoline_routine_mutex);
+	might_sleep();
+
+	uintptr_t target_copy = target;
+	int ret = stop_machine(create_landing_pad_kernel_core, (void *)&target_copy, nullptr);
+	if (ret)
+		return 0x0;
+
+	// success!
+	return target_copy;
 }
 
 #define NOP_COUNT 64
 #define __tt_stringify2(x) #x
 #define __tt_stringify(x) __tt_stringify2(x)
 asm(
-	".text					\n"
-	".p2align 4				\n" // aligned to 2^4, trampoline is 16 bytes
-	".global arm64_nop_bank			\n"
+".text						\n"
+".p2align 4					\n" // aligned to 2^4, trampoline is 16 bytes
+".global arm64_nop_bank				\n"
 "arm64_nop_bank:				\n"
 	".rept "__tt_stringify(NOP_COUNT)"	\n"
 	"nop					\n"
 	".endr					\n"
 );
+#undef __tt_stringify
+#undef __tt_stringify2
 extern uint128_t arm64_nop_bank[];
 constexpr unsigned int arm64_nop_bank_max = NOP_COUNT / 4; // 4 nops per trampoline
 static unsigned int arm64_nop_bank_curr = 0;
@@ -241,7 +269,6 @@ nodiscard static noinline uintptr_t create_landing_pad_local(uintptr_t target)
 	// bump
 	arm64_nop_bank_curr++;
 
-
 	ptrdiff_t delta = (ptrdiff_t)trampoline_start - (ptrdiff_t)target;
 	pr_info("%s: trampoline: 0x%lx target: 0x%lx delta: %ld bytes\n", __func__, trampoline_start, target, __builtin_labs(delta));
 	pr_info("%s: trampolines: %u of %u used\n", __func__, arm64_nop_bank_curr, arm64_nop_bank_max);
@@ -272,7 +299,7 @@ nodiscard static int arm64_branch_patch_trampolined(uintptr_t callsite, ptrdiff_
 // caller is resposnible for zero initing trampoline
 nodiscard static int arm64_branch_patch_trampolined_reusable(uintptr_t *trampoline, uintptr_t callsite, uintptr_t symbol_addr, uintptr_t target_hook)
 {
-	ptrdiff_t depth = ksu_get_ksym_size(callsite, 256 * sizeof(uint32_t));
+	ptrdiff_t depth = get_ksym_size(callsite, 256 * sizeof(uint32_t));
 	int ret = arm64_b_or_bl_patch(callsite, depth, symbol_addr, target_hook);
 	if (ret != -ERANGE)
 		return ret;
