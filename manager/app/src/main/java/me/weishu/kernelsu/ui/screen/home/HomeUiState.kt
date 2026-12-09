@@ -23,6 +23,7 @@ data class HomeUiState(
     val checkUpdateEnabled: Boolean,
     val latestVersionInfo: LatestVersionInfo,
     val currentManagerVersionCode: Long,
+    val currentManagerVersionName: String,
     val systemInfo: SystemInfo,
 ) {
     val isSELinuxPermissive: Boolean
@@ -56,7 +57,7 @@ data class HomeUiState(
         get() = isManager && !isManagerPrBuild && isKernelPrBuild
 
     val hasUpdate: Boolean
-        get() = latestVersionInfo.versionCode > currentManagerVersionCode
+        get() = latestVersionInfo.versionName != currentManagerVersionName
 }
 
 @Immutable
