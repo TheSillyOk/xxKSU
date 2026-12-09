@@ -131,9 +131,11 @@ envp_count_done:
 	if (128 + array_bytes > PAGE_SIZE)
 		return -E2BIG;
 
-	void *buf __offstack_flags(array_bytes, GFP_KERNEL | __GFP_ZERO);
+	void *buf = kmalloc(array_bytes, GFP_KERNEL | __GFP_ZERO);
 	if (!buf)
 		return -ENOMEM;
+
+	scope_exit(kfree, buf);
 
 	// copy original envp array addresses
 	if (copy_from_user(buf, envp, env_count * kPtrSize))

@@ -332,13 +332,8 @@ asmlinkage long hook_armeabi_read(unsigned int fd, char __user *buf, size_t coun
 static int ksu_syscall_table_restore(void *data)
 {
 	set_user_nice(current, 19); // low prio
-
-loop_start:
-
-	msleep(1000);
-
-	if (*(volatile bool *)&ksu_vfs_read_hook)
-		goto loop_start;
+	while (READ_ONCE(ksu_vfs_read_hook))
+		msleep(1000);
 
 	restore_syscall((void *)&aarch64_newfstat, __AARCH64_newfstat, (void *)hook_aarch64_newfstat_ret, native_sct);
 	restore_syscall((void *)&aarch64_read, __AARCH64_read, (void *)hook_aarch64_read, native_sct);
@@ -355,7 +350,7 @@ static DEFINE_MUTEX(sucompat_toggle_mutex);
 
 static void syscall_table_sucompat_enable()
 {
-	guarded_mutex_lock(&sucompat_toggle_mutex);
+	mutex_lock_guard(&sucompat_toggle_mutex);
 
 	replace_syscall((void *)&aarch64_execve, __AARCH64_execve, (void *)hook_aarch64_execve, native_sct);
 #if LINUX_VERSION_CODE >= KERNEL_VERSION(3, 19, 0) || defined(__NR_execveat)
@@ -377,7 +372,7 @@ static void syscall_table_sucompat_enable()
 
 static void syscall_table_sucompat_disable()
 {
-	guarded_mutex_lock(&sucompat_toggle_mutex);
+	mutex_lock_guard(&sucompat_toggle_mutex);
 
 	restore_syscall((void *)&aarch64_execve, __AARCH64_execve, (void *)hook_aarch64_execve, native_sct);
 	restore_syscall((void *)&aarch64_execveat, __AARCH64_execveat, (void *)hook_aarch64_execveat, native_sct);

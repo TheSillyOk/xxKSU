@@ -78,7 +78,7 @@ nodiscard static int patch_ro_slot_vmap(uintptr_t slot_ptr, uintptr_t new_ptr)
 	return ret;
 }
 
-nodiscard static noinline int patch_ro_slot(uintptr_t slot_ptr, uintptr_t new_ptr)
+nodiscard static int patch_ro_slot(uintptr_t slot_ptr, uintptr_t new_ptr)
 {
 	if (!slot_ptr || !new_ptr)
 		return -EINVAL;
@@ -101,7 +101,7 @@ nodiscard static noinline int patch_ro_slot(uintptr_t slot_ptr, uintptr_t new_pt
 // for 4.19+ storage_ptr is actually syscall_fn_t *, which is just long * so we can consider this void **
 // for 4.19- storage_ptr is actually void **
 // target_table is void *target_table[];
-static noinline void replace_syscall(void *storage_ptr, unsigned long syscall_nr, void *hook_fnptr, void *target_table)
+static void replace_syscall(void *storage_ptr, unsigned long syscall_nr, void *hook_fnptr, void *target_table)
 {
 	uintptr_t *table = (uintptr_t *)target_table;
 	uintptr_t *slot = &table[syscall_nr];
@@ -128,7 +128,7 @@ static noinline void replace_syscall(void *storage_ptr, unsigned long syscall_nr
 	return;
 }
 
-static noinline void restore_syscall(void *storage_ptr, unsigned long syscall_nr, void *hook_fnptr, void *target_table)
+static void restore_syscall(void *storage_ptr, unsigned long syscall_nr, void *hook_fnptr, void *target_table)
 {
 	uintptr_t *table = (uintptr_t *)target_table;
 	uintptr_t *slot = &table[syscall_nr];

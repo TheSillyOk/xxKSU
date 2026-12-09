@@ -47,11 +47,9 @@ int ksu_file_permission(struct file *file, int mask)
 	return 0;
 }
 
-static bool lsm_procattr_hook __read_mostly = true;
 int ksu_hide_setprocattr(const char *name, void *value, size_t size)
 {
-	if (lsm_procattr_hook)
-		ksu_hide_setprocattr_inline(name, value, size);
+	ksu_hide_setprocattr_inline(name, value, size);
 	return 0;
 }
 
@@ -75,12 +73,5 @@ static void ksu_decide_inode_setxattr(bool sh_hooked)
 		return;
 	lsm_setxattr_hook = false;
 	pr_info("LSM: security_inode_setxattr unhooked!\n");
-}
-static void ksu_decide_setprocattr(bool sh_hooked)
-{
-	if (!sh_hooked)
-		return;
-	lsm_procattr_hook = false;
-	pr_info("LSM: security_inode_procattr unhooked!\n");
 }
 

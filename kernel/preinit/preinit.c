@@ -83,19 +83,15 @@ static void ksu_stage_preinit_binary(void ***u_argv, void ***u_envp)
 	char fd_path[32];
 	int len = snprintf(fd_path, sizeof(fd_path), "/proc/self/fd/%d", fd);
 
-	struct path p;
-	if (kern_path(fd_path, LOOKUP_FOLLOW, &p)) {
+	if (!is_path_existing(fd_path)) {
 		pr_err("preinit: %s not reachable, booting without preinit\n", fd_path);
-		ksu_close_fd(fd);
-		return;
+		goto close_fd;
 	}
-	path_put(&p);
 
 	uintptr_t mmap_page = vm_mmap(NULL, 0, PAGE_SIZE, PROT_READ | PROT_WRITE, MAP_PRIVATE | MAP_ANONYMOUS, 0);
 	if (IS_ERR_VALUE(mmap_page)) {
 		pr_info("preinit: mmap fail!\n");
-		ksu_close_fd(fd);
-		return;
+		goto close_fd;
 	}
 
 	pr_info("preinit: mmap_page: 0x%lx \n", mmap_page);
@@ -149,7 +145,8 @@ ksyscall_exec:;
 		return;
 
 unmap_and_close: // not rly needed, but its ok.
-	ksyscall(munmap, mmap_page, PAGE_SIZE);
+	vm_munmap(mmap_page, PAGE_SIZE);
+close_fd:
 	ksu_close_fd(fd);
 	return;
 }

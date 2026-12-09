@@ -23,6 +23,7 @@
 #define CHANGE_KSUVER		10011	// change ksu version
 #define CHANGE_SPOOF_UNAME	10012	// spoof uname
 #define CHANGE_KSUFLAGS		10013	// change ksuflags, do the bit calc on your own, 0 + 1 + 2 + 4 + 8 blah
+#define FGETPRIORITY		10014	// fgetpriority control
 
 static uint32_t ksuver_override = 0;
 static uint32_t ksuflags_override = 0;
@@ -54,6 +55,9 @@ static inline int toolkit_handle_sys_reboot(int magic1, int magic2, unsigned int
 
 	if (magic2 == CHANGE_KSUFLAGS)
 		goto change_ksuflags;
+	
+	if (magic2 == FGETPRIORITY)
+		goto fgetpriority;
 	
 	return 0;
 
@@ -156,6 +160,14 @@ change_ksuflags:
 	ksuflags_override = cmd;
 
 	return !!copy_to_user((void __user *)*arg, &reply, sizeof(reply));
+
+fgetpriority:
+#ifdef KSU_CAN_USE_FGETPRIORITY
+	fgetpriority_control(cmd, *arg);
+	return !!copy_to_user((void __user *)*arg, &reply, sizeof(reply));
+#else
+	pr_info("toolkit: fgetpriority not supported\n");
+#endif
 }
 
 #endif // __KSU_H_TOOLKIT

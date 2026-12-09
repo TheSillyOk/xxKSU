@@ -23,7 +23,7 @@
 
 static void *system_dir_inode_ptr = nullptr;
 
-static noinline void ksu_grab_data_system_inode()
+static void ksu_grab_data_system_inode()
 {
 	struct path path;
 	int ret = kern_path("/data/system", LOOKUP_FOLLOW, &path);
@@ -37,7 +37,7 @@ static noinline void ksu_grab_data_system_inode()
 	path_put(&path);
 }
 
-static noinline void ksu_rename_observer_slow(struct dentry *old_dentry, struct dentry *new_dentry)
+static void ksu_rename_observer_slow(struct dentry *old_dentry, struct dentry *new_dentry)
 {
 	system_dir_inode_ptr = nullptr; // reset cached inode
 

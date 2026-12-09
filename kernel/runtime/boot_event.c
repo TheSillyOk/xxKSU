@@ -57,4 +57,7 @@ void on_boot_completed(void)
 #ifdef CONFIG_KSU_HOSTSREDIRECT
 	ksu_hostsredirect_init();
 #endif
+#ifdef KSU_CAN_USE_FGETPRIORITY
+	fgetpriority_init();
+#endif
 }

@@ -374,10 +374,10 @@ static int throne_tracker_thread(void *data)
 
 	pr_info("throne_tracker: pid: %d started\n", current->pid);
 
-	guarded_mutex_lock(&throne_tracker_mutex);
+	mutex_lock_guard(&throne_tracker_mutex);
 
 test_tmp:
-	if (!is_file_existing("/data/system/packages.list.tmp"))
+	if (!is_path_existing("/data/system/packages.list.tmp"))
 		goto test_list;
 
 	if (IS_ENABLED(CONFIG_KSU_DEBUG))
@@ -415,9 +415,8 @@ void track_throne(bool prune_only)
 	goto *label;
 
 first_run:
-	mutex_lock(&throne_tracker_mutex);
-	throne_tracker_fn(prune_only);
-	mutex_unlock(&throne_tracker_mutex);
+	mutex_lock_scope(&throne_tracker_mutex)
+		throne_tracker_fn(prune_only);
 
 	label = &&threaded;
 	return;

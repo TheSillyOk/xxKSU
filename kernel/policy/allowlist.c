@@ -400,7 +400,7 @@ static int persistent_allow_list_pre(void *data)
 	 * we just let other threads stall.
 	 * 'mutex-trylock-fail-then-return' is detrimental here
 	 */
-	guarded_mutex_lock(&allowlist_mutex);
+	mutex_lock_guard(&allowlist_mutex);
 	pr_info("do_persistent_allow_list: pid: %d started\n", current->pid);
 	escape_to_root_forced(); // give permissions for everything
 	do_persistent_allow_list();
