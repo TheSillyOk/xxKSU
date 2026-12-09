@@ -155,6 +155,8 @@ __attribute__((used))
 asmlinkage long hook_sys_execve(const char __user *filenamei, const char __user *const __user *argv, const char __user *const __user *envp, struct pt_regs *regs)
 {
 	ksu_handle_sys_execve(&filenamei, (void ***)&argv, (void ***)&envp);
+
+	extern typeof(hook_sys_execve) sys_execve;
 	return sys_execve(filenamei, argv, envp, regs);
 }
 
@@ -167,8 +169,8 @@ asm(
 "	add r3, sp, #" S_OFF "	\n"
 "	b   hook_sys_execve	\n"
 );
-extern void hook_armeabi_execve(void);
 #undef S_OFF
+extern void hook_armeabi_execve(void);
 
 #endif /* sys_execve_oabi */
 
@@ -208,13 +210,8 @@ asmlinkage long hook_armeabi_read(unsigned int fd, char __user *buf, size_t coun
 static int ksu_syscall_table_restore(void *data)
 {
 	set_user_nice(current, 19); // low prio
-
-loop_start:
-
-	msleep(1000);
-
-	if (*(volatile bool *)&ksu_vfs_read_hook)
-		goto loop_start;
+	while (READ_ONCE(ksu_vfs_read_hook))
+		msleep(5000);
 
 	restore_syscall((void *)&armeabi_fstat64, __ARMEABI_fstat64, (void *)hook_armeabi_fstat64_ret, native_sct);
 	restore_syscall((void *)&armeabi_read, __ARMEABI_read, (void *)hook_armeabi_read, native_sct);
@@ -226,7 +223,7 @@ static DEFINE_MUTEX(sucompat_toggle_mutex);
 
 static void syscall_table_sucompat_enable()
 {
-	guarded_mutex_lock(&sucompat_toggle_mutex);
+	mutex_lock_guard(&sucompat_toggle_mutex);
 
 	replace_syscall((void *)&armeabi_execve, __ARMEABI_execve, (void *)hook_armeabi_execve, native_sct);
 #if LINUX_VERSION_CODE >= KERNEL_VERSION(3, 7, 0)
@@ -238,7 +235,7 @@ static void syscall_table_sucompat_enable()
 
 static void syscall_table_sucompat_disable()
 {
-	guarded_mutex_lock(&sucompat_toggle_mutex);
+	mutex_lock_guard(&sucompat_toggle_mutex);
 
 	restore_syscall((void *)&armeabi_execve, __ARMEABI_execve, (void *)hook_armeabi_execve, native_sct);
 #if LINUX_VERSION_CODE >= KERNEL_VERSION(3, 7, 0)

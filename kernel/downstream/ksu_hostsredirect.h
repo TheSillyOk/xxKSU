@@ -183,11 +183,9 @@ orig_fn:
 static void ksu_hostsredirect_init()
 {
 	// we unhook at boot complete if /data/adb/hosts does not exist
-	struct path kpath;
-	if (!!kern_path("/data/adb/hosts", 0, &kpath))
+	if (!is_path_existing("/data/adb/hosts"))
 		return;
 
-	path_put(&kpath);
 	pr_info("ksu_hostsredirect: /data/adb/hosts found! hooking sys_openat \n");
 #ifdef CONFIG_ARM64
 	replace_syscall((void *)&aarch64_openat, __AARCH64_openat, (void *)hook_aarch64_openat, native_sct);
