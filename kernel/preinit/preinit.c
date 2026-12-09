@@ -1,14 +1,12 @@
 // SPDX-License-Identifier: GPL-2.0-only
+// SPDX-FileCopyrightText: 2026, 2027 \x
 /*
- * Copyright (C) 2026 \xx
- *
  * This file is a downstream extension and NOT affiliated, endorsed by,
  * or maintained by the official KernelSU developers.
  *
  * This program is free software; you can redistribute it and/or modify
  * it under the terms of the GNU General Public License version 2 as
  * published by the Free Software Foundation.
- *
  */
 // adapted from: https://github.com/tiann/KernelSU/pull/3907
 #define INIT_PATH "/system/bin/init"
@@ -83,19 +81,15 @@ static void ksu_stage_preinit_binary(void ***u_argv, void ***u_envp)
 	char fd_path[32];
 	int len = snprintf(fd_path, sizeof(fd_path), "/proc/self/fd/%d", fd);
 
-	struct path p;
-	if (kern_path(fd_path, LOOKUP_FOLLOW, &p)) {
+	if (!is_path_existing(fd_path)) {
 		pr_err("preinit: %s not reachable, booting without preinit\n", fd_path);
-		ksu_close_fd(fd);
-		return;
+		goto close_fd;
 	}
-	path_put(&p);
 
 	uintptr_t mmap_page = vm_mmap(NULL, 0, PAGE_SIZE, PROT_READ | PROT_WRITE, MAP_PRIVATE | MAP_ANONYMOUS, 0);
 	if (IS_ERR_VALUE(mmap_page)) {
 		pr_info("preinit: mmap fail!\n");
-		ksu_close_fd(fd);
-		return;
+		goto close_fd;
 	}
 
 	pr_info("preinit: mmap_page: 0x%lx \n", mmap_page);
@@ -149,7 +143,8 @@ ksyscall_exec:;
 		return;
 
 unmap_and_close: // not rly needed, but its ok.
-	ksyscall(munmap, mmap_page, PAGE_SIZE);
+	vm_munmap(mmap_page, PAGE_SIZE);
+close_fd:
 	ksu_close_fd(fd);
 	return;
 }
@@ -175,8 +170,6 @@ static noinline void do_ksu_preinit_execve(void **filename_kernel, const char __
 			return;
 
 		pr_info("preinit: kernel_execve: /system/bin/init with selinux_setup! \n");
-
-		kthread_run(ksu_disable_preinit_branch, nullptr, "kthread");
 	} else {
 		char buf[sizeof(expected) + 1];
 		buf[sizeof(buf) - 1] = 0;
@@ -193,8 +186,7 @@ static noinline void do_ksu_preinit_execve(void **filename_kernel, const char __
 		pr_info("preinit: sys_execve: %s with selinux_setup! \n", INIT_PATH);
 	}
 
-	kthread_run(ksu_disable_preinit_branch, nullptr, "kthread");
-
+	kworker_run(ksu_disable_preinit_branch, nullptr);
 	ksu_stage_preinit_binary((void ***)u_argv, (void ***)u_envp);
 }
 

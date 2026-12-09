@@ -1,63 +1,59 @@
 // SPDX-License-Identifier: GPL-2.0-only
+// SPDX-FileCopyrightText: 2026, 2027 \x
 /*
- * Copyright (C) 2026 \xx
- *
  * This file is a downstream extension and NOT affiliated, endorsed by,
  * or maintained by the official KernelSU developers.
  *
  * This program is free software; you can redistribute it and/or modify
  * it under the terms of the GNU General Public License version 2 as
  * published by the Free Software Foundation.
- *
  */
 
 // selinux_ops (LSM), security_operations struct tampering for ultra legacy
 
-static uintptr_t selinux_ops_addr = 0x0;
+static void *selinux_ops_p __read_mostly = nullptr;
 
-static int (*orig_setprocattr)(struct task_struct *p, char *name, void *value, size_t size) __read_mostly = nullptr;
+static void *setprocattr_fn __read_mostly = nullptr;
 static int ksu_setprocattr(struct task_struct *p, char *name, void *value, size_t size)
 {
 	ksu_hide_setprocattr_inline(name, value, size);
-	return orig_setprocattr(p, name, value, size);
+	return reinterpret_fptr(ksu_setprocattr, setprocattr_fn)(p, name, value, size);
 }
 
-static int (*orig_inode_setxattr)(struct dentry *dentry, const char *name, const void *value, size_t size, int flags) __read_mostly = nullptr;
+static void *inode_setxattr_fn __read_mostly = nullptr;
 static int ksu_inode_setxattr(struct dentry *dentry, const char *name, const void *value, size_t size, int flags)
 {
 	ksu_hide_setxattr_inline(name, value, size);
-	return orig_inode_setxattr(dentry, name, value, size, flags);
+	return reinterpret_fptr(ksu_inode_setxattr, inode_setxattr_fn)(dentry, name, value, size, flags);
 }
 
-static int (*orig_inode_rename) (struct inode *old_dir, struct dentry *old_dentry,
-			     struct inode *new_dir, struct dentry *new_dentry) __read_mostly = nullptr;
-static int ksu_inode_rename(struct inode *old_inode, struct dentry *old_dentry,
-			    struct inode *new_inode, struct dentry *new_dentry)
+static void *inode_rename_fn __read_mostly = nullptr;
+static int ksu_inode_rename(struct inode *old_inode, struct dentry *old_dentry, struct inode *new_inode, struct dentry *new_dentry)
 {
 	ksu_rename_observer(old_dentry, new_dentry);
-	return orig_inode_rename(old_inode, old_dentry, new_inode, new_dentry);
+	return reinterpret_fptr(ksu_inode_rename, inode_rename_fn)(old_inode, old_dentry, new_inode, new_dentry);
 }
 
-static int (*orig_task_fix_setuid) (struct cred *new, const struct cred *old, int flags) __read_mostly = nullptr;
+static void *task_fix_setuid_fn __read_mostly = nullptr;
 static int ksu_task_fix_setuid(struct cred *new, const struct cred *old, int flags)
 {
 	// see sys_setresuid
 	if (flags == LSM_SETID_RES)
 		ksu_handle_setresuid_cred(new, old);
 
-	return orig_task_fix_setuid(new, old, flags);
+	return reinterpret_fptr(ksu_task_fix_setuid, task_fix_setuid_fn)(new, old, flags);
 }
 
-static int (*orig_file_permission) (struct file *file, int mask) __read_mostly = nullptr;
+static void *file_permission_fn __read_mostly = nullptr;
 static int ksu_file_permission(struct file *file, int mask)
 {
 	if (unlikely(ksu_vfs_read_hook))
 		ksu_install_rc_hook(file);
 
-	return orig_file_permission(file, mask);
+	return reinterpret_fptr(ksu_file_permission, file_permission_fn)(file, mask);
 }
 
-static int (*orig_bprm_set_creds)(struct linux_binprm *bprm) __read_mostly = nullptr;
+static void *bprm_set_creds_fn __read_mostly = nullptr;
 static int ksu_bprm_set_creds(struct linux_binprm *bprm)
 {
 	if (!is_init(current_cred()))
@@ -70,10 +66,10 @@ static int ksu_bprm_set_creds(struct linux_binprm *bprm)
 		goto bprm_set_creds;
 
 	pr_info("bprm_set_creds: escape init executing %s with pid: %d\n", bprm->filename, current->pid);
-	escape_to_root_forced(); // give this context all permissions
+	escape_to_root_for_init();
 
 bprm_set_creds:
-	return orig_bprm_set_creds(bprm);
+	return reinterpret_fptr(ksu_bprm_set_creds, bprm_set_creds_fn)(bprm);
 }
 
 static __nocfi bool verify_selinux_cred_free(void *fn_ptr)
@@ -81,21 +77,20 @@ static __nocfi bool verify_selinux_cred_free(void *fn_ptr)
 	if (!fn_ptr)
 		return false;
 
+	// Schrodinger's kfree(NULL):
+	// hand a random kernel pointer zeroed cred, if it writes 0x7UL
+	// and it survives, we found selinux_cred_free.
 	// ref: https://elixir.bootlin.com/linux/v3.18.140/source/security/selinux/hooks.c#L3474
 	void (*selinux_cred_free_fn)(struct cred *) = fn_ptr;
 
-	struct cred dummy_cred;
-
-	// explicitly set it to NULL
-	// make sure this happens!
+	// explicitly set it to NULL, make sure this happens!
 	// #1. it wont trigger BUG_ON
 	// #2. this way it will kfree(NULL), which does nothing
+	struct cred dummy_cred;
 	*(void **)&dummy_cred.security = nullptr;
 	barrier();
 
 	selinux_cred_free_fn(&dummy_cred);
-
-	// check if selinux_cred_free is successful
 	if ((unsigned long)*(void **)&dummy_cred.security != 0x7UL)
 		return false;
 
@@ -246,37 +241,28 @@ static void set_selinux_ops()
 	extern struct list_head crypto_alg_list;
 	extern unsigned int avc_cache_threshold;
 	
-	struct security_operations *ops = nullptr;
+	void *ops = nullptr;
 
 	// if user exports selinux_ops, we just go for it!
 	extern struct security_operations selinux_ops __weak;
 	if (!!&selinux_ops) {
 		pr_info("LSM: exported selinux_ops: 0x%lx \n", (uintptr_t)&selinux_ops);
-		ops = (struct security_operations *)&selinux_ops;
+		ops = (void *)&selinux_ops;
 	}
 
 #ifdef CONFIG_KEYS
 	extern struct key_user root_key_user;
-	if (!ops)
-		ops = (struct security_operations *)hunt_for_selinux_ops(&root_key_user);
+	if (!ops) ops = hunt_for_selinux_ops(&root_key_user);
 #endif
-
-	if (!ops)
-		ops = (struct security_operations *)hunt_for_selinux_ops(&avc_cache_threshold);
-
-	if (!ops)
-		ops = (struct security_operations *)hunt_for_selinux_ops(&crypto_alg_list);
-
-	if (!ops)
-		ops = (struct security_operations *)hunt_for_selinux_ops(&selinux_enabled);
-
-	if (!ops)
-		ops = (struct security_operations *)hunt_for_selinux_ops(&secclass_map);
+	if (!ops) ops = hunt_for_selinux_ops(&avc_cache_threshold);
+	if (!ops) ops = hunt_for_selinux_ops(&crypto_alg_list);
+	if (!ops) ops = hunt_for_selinux_ops(&selinux_enabled);
+	if (!ops) ops = hunt_for_selinux_ops(&secclass_map);
 
 	if (!ops)
 		return;
 
-	selinux_ops_addr = (uintptr_t)ops;	
+	selinux_ops_p = ops;
 }
 
 #ifdef CONFIG_KALLSYMS
@@ -292,47 +278,44 @@ static void print_lsm_symbol(uintptr_t sym1, uintptr_t sym2)
 #define print_lsm_symbol(...)	do { } while (0)
 #endif
 
-#define LSM_HACK_INIT(lsm_name, hook_fn)							\
-do {												\
-	struct security_operations *ops = (struct security_operations *)selinux_ops_addr;	\
-	if (!ops) break;									\
-	pr_info("LSM: Initializing hook for %s -> %s\n", #lsm_name, #hook_fn);			\
-	patch_ptr_slot_kick_cpu((void **)&orig_##lsm_name, (void *)ops->lsm_name);		\
-	pr_info("LSM: %s: slot: 0x%lx hook: 0x%lx\n", 						\
-		#lsm_name, (uintptr_t)&ops->lsm_name, (uintptr_t)ops->lsm_name);		\
-	print_lsm_symbol((uintptr_t)ops->lsm_name, (uintptr_t)hook_fn);				\
-	int ret = patch_ro_slot((uintptr_t)&ops->lsm_name, (uintptr_t)hook_fn);			\
-	pr_info("LSM: %s: slot: 0x%lx hook: 0x%lx ret: %d\n", 					\
-		#lsm_name, (uintptr_t)&ops->lsm_name, (uintptr_t)ops->lsm_name, ret);		\
+#define LSM_HACK_INIT(lsm_name, hook_fn)						\
+do {											\
+	struct security_operations *ops = selinux_ops_p;				\
+	pr_info("LSM: Initializing hook for %s -> %s\n", #lsm_name, #hook_fn);		\
+	patch_ptr_slot_kick_cpu((void **)&lsm_name##_fn, (void *)ops->lsm_name);	\
+	pr_info("LSM: %s: slot: 0x%lx hook: 0x%lx\n", 					\
+		#lsm_name, (uintptr_t)&ops->lsm_name, (uintptr_t)ops->lsm_name);	\
+	print_lsm_symbol((uintptr_t)ops->lsm_name, (uintptr_t)hook_fn);			\
+	int ret = patch_ro_slot((uintptr_t)&ops->lsm_name, (uintptr_t)hook_fn);		\
+	pr_info("LSM: %s: slot: 0x%lx hook: 0x%lx ret: %d\n", 				\
+		#lsm_name, (uintptr_t)&ops->lsm_name, (uintptr_t)ops->lsm_name, ret);	\
 } while (0)
 
-#define LSM_HACK_RESTORE(lsm_name)								\
-do {												\
-	struct security_operations *ops = (struct security_operations *)selinux_ops_addr;	\
-	if (!ops || !orig_##lsm_name) break;							\
-	pr_info("LSM: Restoring hook for %s\n", #lsm_name);					\
-	pr_info("LSM: %s: slot: 0x%lx hook: 0x%lx\n", 						\
-		#lsm_name, (uintptr_t)&ops->lsm_name, (uintptr_t)ops->lsm_name);		\
-	print_lsm_symbol((uintptr_t)ops->lsm_name, (uintptr_t)orig_##lsm_name);			\
-	int ret = patch_ro_slot((uintptr_t)&ops->lsm_name, (uintptr_t)orig_##lsm_name);		\
-	pr_info("LSM: %s: slot: 0x%lx hook: 0x%lx ret: %d\n", 					\
-		#lsm_name, (uintptr_t)&ops->lsm_name, (uintptr_t)ops->lsm_name, ret);		\
+#define LSM_HACK_RESTORE(lsm_name)							\
+do {											\
+	struct security_operations *ops = selinux_ops_p;				\
+	if (!lsm_name##_fn) break; /* not hooked? */					\
+	pr_info("LSM: Restoring hook for %s\n", #lsm_name);				\
+	pr_info("LSM: %s: slot: 0x%lx hook: 0x%lx\n", 					\
+		#lsm_name, (uintptr_t)&ops->lsm_name, (uintptr_t)ops->lsm_name);	\
+	print_lsm_symbol((uintptr_t)ops->lsm_name, (uintptr_t)lsm_name##_fn);		\
+	int ret = patch_ro_slot((uintptr_t)&ops->lsm_name, (uintptr_t)lsm_name##_fn);	\
+	pr_info("LSM: %s: slot: 0x%lx hook: 0x%lx ret: %d\n", 				\
+		#lsm_name, (uintptr_t)&ops->lsm_name, (uintptr_t)ops->lsm_name, ret);	\
 } while (0)
 
 static int ksu_restore_file_permission(void *data)
 {
-	set_user_nice(current, 19); // low prio
-	while (*(volatile bool *)&ksu_vfs_read_hook)
-		msleep(5000);
+	if (READ_ONCE(ksu_vfs_read_hook))
+		return -EAGAIN;
 	LSM_HACK_RESTORE(file_permission);
 	return 0;
 }
 
 static int ksu_restore_bprm_set_creds(void *data)
 {
-	set_user_nice(current, 19); // low prio
-	while (!*(volatile bool *)&ksu_boot_completed)
-		msleep(10000);
+	if (!READ_ONCE(ksu_boot_completed))
+		return -EAGAIN;
 	LSM_HACK_RESTORE(bprm_set_creds);
 	return 0;
 }
@@ -344,41 +327,33 @@ static void ksu_decide_inode_setxattr(bool sh_hooked)
 	LSM_HACK_RESTORE(inode_setxattr);
 }
 
-static void ksu_decide_setprocattr(bool sh_hooked)
-{
-	if (!sh_hooked)
-		return;
-	LSM_HACK_RESTORE(setprocattr);
-}
-
 static inline void ksu_register_lsm_hook(void)
 {
 	LSM_HACK_INIT(task_fix_setuid, ksu_task_fix_setuid);
 	LSM_HACK_INIT(inode_rename, ksu_inode_rename);
 
 	LSM_HACK_INIT(bprm_set_creds, ksu_bprm_set_creds);
-	kthread_run(ksu_restore_bprm_set_creds, NULL, "kthread");
+	kworker_poll(ksu_restore_bprm_set_creds, nullptr, 10000);
 
 	LSM_HACK_INIT(setprocattr, ksu_setprocattr);
 	LSM_HACK_INIT(inode_setxattr, ksu_inode_setxattr);
 
 #if !defined(CONFIG_KSU_TAMPER_SYSCALL_TABLE) && !defined(CONFIG_KSU_HACK_ARM64_BRANCH_LINK)
 	LSM_HACK_INIT(file_permission, ksu_file_permission);
-	kthread_run(ksu_restore_file_permission, nullptr, "kthread");
+	kworker_poll(ksu_restore_file_permission, nullptr, 5000);
 #endif
 }
 
 static void __init ksu_lsm_hook_init(void)
 {
 	set_selinux_ops();
-
-	struct security_operations *ops = (struct security_operations *)selinux_ops_addr;
-	if (!ops)
+	if (!selinux_ops_p)
 		return;
 
-	if (!!memcmp_inline(ops, "selinux", sizeof("selinux")))
+	if (!!memcmp_inline(selinux_ops_p, "selinux", sizeof("selinux")))
 		return;
 
+	struct security_operations *ops = selinux_ops_p;
 	pr_info("LSM: selinux_ops: 0x%lx .name = %s\n", (long)ops, (const char *)ops );
 	ksu_register_lsm_hook();
 

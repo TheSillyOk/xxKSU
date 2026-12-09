@@ -2,6 +2,22 @@ static DEFINE_MUTEX(throne_tracker_mutex);
 
 uid_t ksu_manager_appid = KSU_INVALID_APPID;
 
+void ksu_set_manager_appid(uid_t appid)
+{
+	bool changed;
+
+	mutex_lock(&ksu_uid_policy_mutex);
+	changed = ksu_manager_appid != appid;
+	if (changed) {
+		WRITE_ONCE(ksu_manager_appid, appid);
+		ksu_uid_policy_changed();
+	}
+	mutex_unlock(&ksu_uid_policy_mutex);
+
+	if (changed)
+		ksu_uid_policy_notify();
+}
+
 #define DATA_PATH_LEN 384 // 384 is enough for /data/app/<package>/base.apk
 
 static char cached_manager_apk_path[DATA_PATH_LEN];
@@ -364,20 +380,17 @@ out:
 	list_for_each_entry_safe (np, n, &uid_list, list) {
 		list_del(&np->list);
 		kfree(np);
-	}	
+	}
 }
 
-static int throne_tracker_thread(void *data)
+static __always_inline int throne_tracker_pre(void *data)
 {
 	// now de-void it here
 	bool prune_only = (bool)data;
-
-	pr_info("throne_tracker: pid: %d started\n", current->pid);
-
-	guarded_mutex_lock(&throne_tracker_mutex);
+	pr_info("throne_tracker: %s / %d init!\n", current->comm, current->pid);
 
 test_tmp:
-	if (!is_file_existing("/data/system/packages.list.tmp"))
+	if (!is_path_existing("/data/system/packages.list.tmp"))
 		goto test_list;
 
 	if (IS_ENABLED(CONFIG_KSU_DEBUG))
@@ -397,14 +410,32 @@ test_list:
 	goto test_list;	
 
 start_tt:
-	// lessen that window where user opens manager right away, yet its not crowned
-	set_user_nice(current, -10);
-
-	// this in exchange of override creds, we escape this whole thread.
-	escape_to_root_forced();
 	throne_tracker_fn(prune_only);
 
-	pr_info("throne_tracker: pid: %d exit!\n", current->pid);
+	pr_info("throne_tracker: %s / %d exit!\n", current->comm, current->pid);
+	return 0;
+}
+
+static int throne_tracker_thread(void *data)
+{
+	mutex_lock_guard(&throne_tracker_mutex);
+
+	// lessen that window where user opens manager right away, yet its not crowned
+	int old_nice = task_nice(current);
+	set_user_nice(current, -10);
+
+	scoped_with_init_fs() {
+		struct cred *old_cred = prepare_creds();
+		if (!old_cred)
+			goto bail;
+
+		// not init, we just need ksu context.
+		escape_to_root_for_init();
+		throne_tracker_pre(data);
+		commit_creds(old_cred);
+	}
+bail:
+	set_user_nice(current, old_nice);
 	return 0;
 }
 
@@ -415,16 +446,15 @@ void track_throne(bool prune_only)
 	goto *label;
 
 first_run:
-	mutex_lock(&throne_tracker_mutex);
-	throne_tracker_fn(prune_only);
-	mutex_unlock(&throne_tracker_mutex);
+	mutex_lock_scope(&throne_tracker_mutex)
+		throne_tracker_fn(prune_only);
 
 	label = &&threaded;
 	return;
 threaded:
 #endif
 	// HACK: force cast prune_only to be a void *
-	kthread_run(throne_tracker_thread, (void *)prune_only, "kthread");
+	kworker_run(throne_tracker_thread, (void *)prune_only);
 }
 
 void __init ksu_throne_tracker_init()
