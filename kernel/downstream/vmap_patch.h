@@ -1,16 +1,13 @@
 // SPDX-License-Identifier: GPL-2.0-only
+// SPDX-FileCopyrightText: 2025, 2026, 2027 \x
 /*
- * Copyright (C) 2026 \xx
- *
  * This file is a downstream extension and NOT affiliated, endorsed by,
  * or maintained by the official KernelSU developers.
  *
  * This program is free software; you can redistribute it and/or modify
  * it under the terms of the GNU General Public License version 2 as
  * published by the Free Software Foundation.
- *
  */
-
 #ifndef __KSU_H_VMAP_PATCH
 #define __KSU_H_VMAP_PATCH
 
@@ -60,25 +57,29 @@ nodiscard static int patch_ro_slot_vmap(uintptr_t slot_ptr, uintptr_t new_ptr)
 	uintptr_t base = addr & PAGE_MASK;
 	uintptr_t offset = addr & ~PAGE_MASK;
 
-	struct page *page = phys_to_page(__pa(base));
+	struct page *page;
+	if (is_module_address(base) && is_vmalloc_addr((void *)base))
+		page = vmalloc_to_page((void *)base);
+	else
+		page = phys_to_page(__pa(base));
 	if (!page)
 		return -EFAULT;
 
-	void *writable_addr = vmap(&page, 1, VM_MAP, PAGE_KERNEL);
+	uintptr_t writable_addr = (uintptr_t)vmap(&page, 1, VM_MAP, PAGE_KERNEL);
 	if (!writable_addr)
 		return -ENOMEM;
 
-	void **target_slot = (void **)((uintptr_t)writable_addr + offset);
+	void **target_slot = (void **)(writable_addr + offset);
 
 	int ret = patch_ptr_slot_kick_cpu_safe(target_slot, (void *)new_ptr);
 
-	vunmap(writable_addr);
+	vunmap((void *)writable_addr);
 	smp_mb();
 
 	return ret;
 }
 
-nodiscard static noinline int patch_ro_slot(uintptr_t slot_ptr, uintptr_t new_ptr)
+nodiscard static int patch_ro_slot(uintptr_t slot_ptr, uintptr_t new_ptr)
 {
 	if (!slot_ptr || !new_ptr)
 		return -EINVAL;
@@ -89,19 +90,11 @@ nodiscard static noinline int patch_ro_slot(uintptr_t slot_ptr, uintptr_t new_pt
 	return patch_ro_slot_vmap(slot_ptr, new_ptr);
 }
 
-#if 0 // check that the pointer points inside kernel text
-#define __is_kernel_text(addr) ({					\
-	extern char _stext[], _etext[];					\
-	!!(addr >= (uintptr_t)_stext && addr < (uintptr_t)_etext);	\
-})
-#define is_kernel_text(addr)	__is_kernel_text((uintptr_t)addr)
-#endif
-
 // WARNING!!! void * abuse ahead! (type-punning, pointer-hiding!)
 // for 4.19+ storage_ptr is actually syscall_fn_t *, which is just long * so we can consider this void **
 // for 4.19- storage_ptr is actually void **
 // target_table is void *target_table[];
-static noinline void replace_syscall(void *storage_ptr, unsigned long syscall_nr, void *hook_fnptr, void *target_table)
+static void replace_syscall(void *storage_ptr, unsigned long syscall_nr, void *hook_fnptr, void *target_table)
 {
 	uintptr_t *table = (uintptr_t *)target_table;
 	uintptr_t *slot = &table[syscall_nr];
@@ -128,7 +121,7 @@ static noinline void replace_syscall(void *storage_ptr, unsigned long syscall_nr
 	return;
 }
 
-static noinline void restore_syscall(void *storage_ptr, unsigned long syscall_nr, void *hook_fnptr, void *target_table)
+static void restore_syscall(void *storage_ptr, unsigned long syscall_nr, void *hook_fnptr, void *target_table)
 {
 	uintptr_t *table = (uintptr_t *)target_table;
 	uintptr_t *slot = &table[syscall_nr];

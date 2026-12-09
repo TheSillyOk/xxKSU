@@ -84,7 +84,7 @@ static int escape_to_root(bool is_forced)
 		return -ENOMEM;
 	}
 
-	if (!is_forced && ksu_get_uid_t(cred->euid) == 0) {
+	if (!is_forced && reinterpret_as(uid_t, cred->euid) == 0) {
 		pr_warn("Already root, don't escape!\n");
 		goto out_abort_creds;
 	}
@@ -94,17 +94,17 @@ static int escape_to_root(bool is_forced)
 		goto out_abort_creds;
 	}
 
-	profile = ksu_get_root_profile(ksu_get_uid_t(cred->uid));
+	profile = ksu_get_root_profile(reinterpret_as(uid_t, cred->uid));
 
-	ksu_get_uid_t(cred->uid) = profile->uid;
-	ksu_get_uid_t(cred->suid) = profile->uid;
-	ksu_get_uid_t(cred->euid) = profile->uid;
-	ksu_get_uid_t(cred->fsuid) = profile->uid;
+	reinterpret_as(uid_t, cred->uid) = profile->uid;
+	reinterpret_as(uid_t, cred->suid) = profile->uid;
+	reinterpret_as(uid_t, cred->euid) = profile->uid;
+	reinterpret_as(uid_t, cred->fsuid) = profile->uid;
 
-	ksu_get_uid_t(cred->gid) = profile->gid;
-	ksu_get_uid_t(cred->fsgid) = profile->gid;
-	ksu_get_uid_t(cred->sgid) = profile->gid;
-	ksu_get_uid_t(cred->egid) = profile->gid;
+	reinterpret_as(gid_t, cred->gid) = profile->gid;
+	reinterpret_as(gid_t, cred->fsgid) = profile->gid;
+	reinterpret_as(gid_t, cred->sgid) = profile->gid;
+	reinterpret_as(gid_t, cred->egid) = profile->gid;
 	cred->securebits = 0;
 
 	BUILD_BUG_ON(sizeof(profile->capabilities.effective) != sizeof(kernel_cap_t));
@@ -153,7 +153,7 @@ static int escape_to_root(bool is_forced)
 
 	commit_creds(cred);
 
-	if (ksu_is_seccomp_enabled())
+	if (is_seccomp_enabled())
 		disable_seccomp();
 
 	if (profile->flags & FLAG_KSU_NO_NEW_PRIVS) {
