@@ -53,7 +53,7 @@ internal suspend fun isDownloadAvailable(uri: Uri): Boolean = withContext(Dispat
 }
 
 suspend fun checkNewVersion(): LatestVersionInfo = runCatching {
-    val url = "https://api.github.com/repos/backslashxx/KernelSU/releases/latest"
+    val url = "https://api.github.com/repos/TheSillyOk/xxKSU/releases/latest"
     val request = Request.Builder().url(url).build()
     val json = ksuApp.updateHttpClient.newCall(request).readJson(timeoutMillis = 5_000)
     val changelog = json.optString("body")
@@ -68,6 +68,7 @@ suspend fun checkNewVersion(): LatestVersionInfo = runCatching {
         val match = versionPattern.find(name) ?: continue
         return@runCatching LatestVersionInfo(
             versionCode = match.groupValues[2].toInt(),
+            versionName = "v${match.groupValues[1]}",
             downloadUrl = asset.getString("browser_download_url"),
             changelog = changelog,
         )
