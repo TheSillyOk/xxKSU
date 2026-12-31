@@ -12,6 +12,12 @@
 	#define CONFIG_KSU_THRONE_TRACKER_ALWAYS_THREADED 1
 #endif // CONFIG_KSU_HEURISTIC_IN_TREE_BUILD
 
+#ifndef CONFIG_KSU_HEURISTIC_IN_TREE_BUILD
+	#define CONFIG_KSU_DISABLE_32BIT_HOOKS 1
+	#define LSM_USES_BRANCH_LINK 1
+	#undef CONFIG_KSU_FEATURE_ADBROOT
+#endif // CONFIG_KSU_HEURISTIC_IN_TREE_BUILD
+
 // for in-tree, this has to be detected
 #ifndef CONFIG_KALLSYMS_ALL
 #error "LKM requires KALLSYMS_ALL!"
@@ -114,10 +120,12 @@
 #include "downstream/kprobes_common.h"
 #endif
 
+/*
 #if defined(CONFIG_ARM64) && defined(CONFIG_KALLSYMS)
 #include "downstream/ksu_fgetpriority.h"
 #define KSU_CAN_USE_FGETPRIORITY
 #endif
+*/
 
 #ifdef CONFIG_KSU_HOSTSREDIRECT
 #include "downstream/ksu_hostsredirect.h"
